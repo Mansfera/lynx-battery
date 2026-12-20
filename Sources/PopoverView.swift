@@ -326,8 +326,9 @@ struct StatsRow: View {
                     Stat(value: b.temperature.map { String(format: "%.0f°", $0) } ?? "—", caption: tempNote,
                          alert: (b.temperature ?? 0) >= 40)
                     Divider().overlay(pal.line)
-                    Stat(value: String(format: "%.1f W", b.isCharging ? b.watts : b.systemWatts),
-                         caption: b.isCharging ? "Into the battery" : (drain.map { String(format: "Mac draw · ≈ %.0f%% an hour", $0) } ?? "Mac draw right now"),
+                    // The charger can be on while the battery still drains (a weak adapter): then it's the Mac's draw that matters
+                    Stat(value: String(format: "%.1f W", b.isCharging && b.watts > 0 ? b.watts : b.systemWatts),
+                         caption: b.isCharging && b.watts > 0 ? "Into the battery" : (drain.map { String(format: "Mac draw · ≈ %.0f%% an hour", $0) } ?? "Mac draw right now"),
                          alert: false)
                 }
             }

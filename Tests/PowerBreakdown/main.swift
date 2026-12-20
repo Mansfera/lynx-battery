@@ -114,6 +114,16 @@ check("on battery: the flow shows the same draw as the breakdown below it", near
 check("on battery with the breakdown closed: the flow keeps its own draw", near(onBattery.drawing(nil).flow.total, 4.4))
 let plugged = snap(ac: true, watts: 22.15, system: 10.55, input: 32.7)
 check("on the adapter: the breakdown doesn't replace the input", plugged.drawing(9.8) == plugged)
+// A real 8 W USB brick: the charger asks for 4.5 A (50.8 W at 11.2 V), while 1.5 A flows out of the battery
+let brick = BatterySnapshot(percent: 25, isCharging: true, onAC: true, fullyCharged: false, minutes: nil, watts: 50.8,
+                            adapterWatts: 8, cycles: 0, designCycles: 1000, designCapacity: 1000, fullCapacity: 1000,
+                            temperature: nil, systemWatts: 0, inputWatts: 6.9, lowPower: false)
+check("weak charger, before: the charger's request hides the Mac", near(brick.flow.toBattery, 50.8) && brick.flow.adapterToMac == 0)
+let drained = SystemPower.withBattery(brick, watts: -16.4)
+check("weak charger: nothing goes into a battery that drains", drained.flow.toBattery == 0 && near(drained.flow.batteryToMac, 16.4))
+check("weak charger: the Mac gets the adapter plus the battery", near(drained.flow.adapterToMac, 6.9) && near(drained.systemWatts, 23.3) && near(drained.flow.total, 23.3))
+let trickle = SystemPower.withBattery(brick, watts: 0.8)
+check("weak charger at idle: the battery takes what's left", near(trickle.flow.toBattery, 0.8) && near(trickle.flow.adapterToMac, 6.1) && near(trickle.flow.total, 6.9))
 let split = PowerFlow(toBattery: 22.15, adapterToMac: 10.55, batteryToMac: 0)
 check("total is the sum of the band labels", near(split.shownTotal, 22.2 + 10.6))
 
