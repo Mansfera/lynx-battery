@@ -276,7 +276,6 @@ final class AppModel: ObservableObject {
             return
         }
         powerTimer?.invalidate(); powerTimer = nil
-        SystemPower.liveBattery(&b)
         SystemPower.dropStaleDrain(&b)
         SystemPower.liveDraw(&b)
         charge.readStatus()

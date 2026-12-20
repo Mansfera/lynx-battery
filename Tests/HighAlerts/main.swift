@@ -138,6 +138,38 @@ check("status: a settling charger isn't called weak", draining(adapter: 5).statu
 var settled = draining(adapter: 30)
 settled.chargerTooWeak = true
 check("status: a settled weak charger is", settled.statusLine, "Plugged in, still draining")
+// An 8 W brick: macOS still calls it charging while the battery drains
+var brick = charging(25, top: 100, minutes: nil)
+brick.watts = -16
+brick.adapterWatts = 8
+brick.systemWatts = 23
+check("weak: charging that drains counts as draining", brick.drainingOnAC && brick.underpowered, true)
+check("status: before it settles it's still charging", brick.statusLine, "Charging · 8 W")
+do {
+    let t0 = Date()
+    var w = WeakChargerTracker()
+    check("weak: charging that drains waits like any other", w.update(brick, now: t0), false)
+    check("weak: and is weak once it lasts", w.update(brick, now: t0.addingTimeInterval(WeakChargerTracker.settle)), true)
+    // 935 mAh at 11.2 V is 10.5 Wh: at 16 W that's 39 minutes
+    brick.remainingCapacity = 935
+    brick.voltage = 11.2
+    check("weak: time left comes from what's left and the drain", w.minutesLeft(brick), 39)
+    var idle = brick
+    idle.watts = 0.8
+    idle.systemWatts = 6
+    check("weak: a moment of idle charging doesn't clear it", w.update(idle, now: t0.addingTimeInterval(34)), true)
+    check("weak: or swing the time left", (40...45).contains(w.minutesLeft(brick) ?? 0), true)
+    check("weak: minutes of idle charging do", w.update(idle, now: t0.addingTimeInterval(400)), false)
+    check("weak: and then there's no time left to show", w.minutesLeft(brick), nil)
+    var unknown = WeakChargerTracker()
+    _ = unknown.update(charging(25, top: 100, minutes: nil), now: t0)
+    check("weak: no time left while it charges", unknown.minutesLeft(brick), nil)
+}
+brick.chargerTooWeak = true
+brick.minutes = 39
+check("status: a weak charger that's still charging says draining, with the time left", brick.statusLine, "Plugged in, still draining · 39 min left")
+brick.minutes = nil
+check("status: without an estimate it just says draining", brick.statusLine, "Plugged in, still draining")
 
 print(failures == 0 ? "All passed" : "\(failures) failed")
 exit(failures == 0 ? 0 : 1)

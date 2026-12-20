@@ -142,12 +142,15 @@ final class AlertEngine {
     private var weakCharger = WeakChargerTracker()
     func evaluateCharger(_ b: inout BatterySnapshot) {
         b.chargerTooWeak = weakCharger.update(b)
+        // macOS only gives a time to full here, and that never comes: show how long the battery lasts instead
+        if b.chargerTooWeak { b.minutes = weakCharger.minutesLeft(b) }
         if b.chargerTooWeak, !firedWeak {
             firedWeak = true
             presenter.show(AlertSpec(title: "Charger can't keep up",
                                      subtitle: String(format: "The Mac draws %.0f W and the battery still drains", b.systemWatts),
                                      symbol: "exclamationmark.triangle.fill", tone: .low, sound: .warning))
-        } else if !b.chargerTooWeak { firedWeak = false }
+        // Once per plug-in: the live current crosses zero with every burst of load, and each crossing would alert again
+        } else if !b.onAC { firedWeak = false }
     }
 
     /// New version: stays until clicked (opens the release) or closed (then we offer to turn such alerts off).

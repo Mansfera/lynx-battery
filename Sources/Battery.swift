@@ -28,17 +28,22 @@ struct BatterySnapshot: Equatable {
     var percentTop: Int = 100
     /// AppleRawMaxCapacity: how many mAh the battery holds now. Both health and charge derive from it, so the percentage agrees with mAh.
     var usableCapacity: Int = 0
+    /// What the battery holds right now, mAh, and its voltage, V: together with the drain they give the time left on a weak charger.
+    var remainingCapacity: Int = 0
+    var voltage: Double = 0
 
     /// The number never reaches a threshold above the ceiling, so for it "reached" means a truly full battery.
     func reachedHigh(_ threshold: Int) -> Bool { threshold > percentTop ? fullyCharged : percent >= threshold }
 
-    /// Plugged in, but the battery is draining. Many reasons: just plugged in, the limit is holding the charge, or macOS itself.
-    var drainingOnAC: Bool { onAC && !isCharging && watts < -1.5 }
+    /// Plugged in, but the battery is draining. Many reasons: just plugged in, the limit is holding the charge, macOS itself,
+    /// or a charger too weak for the Mac. That last one happens with charging on: macOS still calls it charging.
+    var drainingOnAC: Bool { onAC && watts < -1.5 }
 
     /// The charger can't keep up: the Mac draws almost everything the adapter gives. Wattage unknown — assume so.
     var underpowered: Bool { drainingOnAC && adapterWatts.map { systemWatts >= Double($0) * 0.8 } ?? true }
 
-    /// underpowered that has lasted longer than the adapter takes to negotiate power. Set by the app (WeakChargerTracker).
+    /// underpowered that has lasted longer than the adapter takes to negotiate power. Set by the app (WeakChargerTracker),
+    /// which then also puts the time until empty into minutes: macOS only has a time to full for a Mac that is plugged in.
     var chargerTooWeak = false
 
     /// Where the power goes. On the adapter everything is computed from the input: the Mac gets what's left after the battery
@@ -73,6 +78,8 @@ struct BatterySnapshot: Equatable {
     var statusLine: String { statusLine(target: percentTop) }
 
     func statusLine(target: Int) -> String {
+        // Before "Charging": a charger that can't keep up is still asked to charge, and macOS still calls it charging
+        if chargerTooWeak { return "Plugged in, still draining" + (minutes.map { " · \(formatMinutes($0)) left" } ?? "") }
         if isCharging {
             let dest = min(percentTop, max(0, target))
             let toFull = dest >= percentTop
@@ -93,7 +100,6 @@ struct BatterySnapshot: Equatable {
             }
             return s
         }
-        if chargerTooWeak { return "Plugged in, still draining" }
         if drainingOnAC { return "Plugged in, using battery" }
         if onAC { return fullyCharged || percent >= percentTop ? "Charged · on power adapter" : "On adapter · not charging" }
         if let m = minutes { return "On battery · \(formatMinutes(m)) left" }
@@ -141,13 +147,32 @@ struct HighAlertTracker {
 /// and macOS takes a bit longer to update AdapterDetails: only one that can't keep up for longer than settle counts as weak.
 struct WeakChargerTracker {
     static let settle: TimeInterval = 30
+    /// The battery's live current jumps with every burst of load and crosses zero when the Mac idles:
+    /// the verdict and the time left go by the average over about a minute, not by one reading.
+    static let smoothing: TimeInterval = 60
     private(set) var since: Date?
+    private var average: (battery: Double, system: Double, at: Date)?
 
     mutating func update(_ b: BatterySnapshot, now: Date = Date()) -> Bool {
-        guard b.underpowered else { since = nil; return false }
+        guard b.onAC else { since = nil; average = nil; return false }
+        var smooth = b
+        if let a = average {
+            let k = 1 - exp(-max(0, now.timeIntervalSince(a.at)) / Self.smoothing)
+            smooth.watts = a.battery + (b.watts - a.battery) * k
+            smooth.systemWatts = a.system + (b.systemWatts - a.system) * k
+        }
+        average = (smooth.watts, smooth.systemWatts, now)
+        guard smooth.underpowered else { since = nil; return false }
         let start = since ?? now
         since = start
         return now.timeIntervalSince(start) >= Self.settle
+    }
+
+    /// Minutes until the battery is empty at the average drain; nil — it isn't draining, or this Mac doesn't say how much is left.
+    func minutesLeft(_ b: BatterySnapshot) -> Int? {
+        guard let a = average, a.battery < 0, b.remainingCapacity > 0, b.voltage > 0 else { return nil }
+        let hours = Double(b.remainingCapacity) * b.voltage / 1000 / -a.battery
+        return max(1, Int((hours * 60).rounded()))
     }
 }
 
@@ -214,11 +239,15 @@ enum BatteryReader {
         let ac = flag("ExternalConnected")
         var mA = Double(num("InstantAmperage") ?? num("Amperage") ?? 0)
         var liveInput: Double?
-        // AppleSmartBattery updates these fields once a minute, while charging starts and stops within seconds
-        if ac, !flag("FullyCharged"), let current = SMC.shared.chargeCurrent() {
-            (charging, mA) = liveCharge(current: current, amperage: mA)
+        // AppleSmartBattery updates these fields once a minute, while charging starts and stops within seconds.
+        // The battery's own current is live, so it replaces the minute-old one wherever the Mac reports it
+        let live = SMC.shared.batteryCurrent()
+        if ac, !flag("FullyCharged"), let asked = SMC.shared.chargeCurrent() {
+            (charging, mA) = liveCharge(current: asked, amperage: mA, battery: live)
             // Input from the same moment as the current: the per-minute PowerTelemetryData doesn't agree with the live current
             liveInput = SMC.shared.read("PDTR").flatMap { $0.isFinite && $0 > 0 && $0 < 1000 ? $0 : nil }
+        } else if let live {
+            mA = live
         }
 
         var minutes: Int?
@@ -228,7 +257,8 @@ enum BatteryReader {
             if let t = num("AvgTimeToEmpty") ?? num("TimeRemaining"), t > 0, t < 65535 { minutes = t }
         }
 
-        let mV = Double(num("Voltage") ?? 0)
+        // Voltage from the same moment as the live current
+        let mV = (live != nil ? SMC.shared.batteryVoltage() : nil) ?? Double(num("Voltage") ?? 0)
         let adapter = (d["AdapterDetails"] as? [String: Any])?["Watts"] as? NSNumber
         let tel = d["PowerTelemetryData"] as? [String: Any] ?? [:]
         func telW(_ k: String) -> Double { Double((tel[k] as? NSNumber)?.int64Value ?? 0) / 1000 }
@@ -261,13 +291,26 @@ enum BatteryReader {
             macPercent: macPercent,
             designPercent: designPercent,
             designTop: designTop,
-            usableCapacity: num("AppleRawMaxCapacity") ?? full.map { Int($0) } ?? 0
+            usableCapacity: num("AppleRawMaxCapacity") ?? full.map { Int($0) } ?? 0,
+            remainingCapacity: rem.map { Int($0) } ?? 0,
+            voltage: mV / 1000
         )
     }
 
-    /// The live current beats the last reading: current flowing — charging; none — the charge current from ioreg is stale, but discharge stays.
-    static func liveCharge(current: Int, amperage: Double) -> (charging: Bool, mA: Double) {
-        current > 0 ? (true, Double(current)) : (false, min(0, amperage))
+    /// current — what the charger is asked for (CHBI). It's live, so it says at once whether charging is on, but not how much
+    /// reaches the battery: a weak adapter is still asked for 4.5 A while the battery drains. battery — the battery's own live current.
+    /// Without it, the asked current stands in while charging, and the last reading's discharge otherwise (its charge current is stale).
+    static func liveCharge(current: Int, amperage: Double, battery: Double? = nil) -> (charging: Bool, mA: Double) {
+        current > 0 ? (true, battery ?? Double(current)) : (false, min(0, battery ?? amperage))
+    }
+
+    /// When macOS last refreshed AppleSmartBattery: about once a minute, so a reading can be older than what just happened. nil — this Mac doesn't say.
+    static func readingTime() -> Date? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        let t = IORegistryEntryCreateCFProperty(service, "UpdateTime" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber
+        return t.flatMap { $0.doubleValue > 0 ? Date(timeIntervalSince1970: $0.doubleValue) : nil }
     }
 
     /// What's on the ports now. The properties are readable without root; empty where there are no such ports.

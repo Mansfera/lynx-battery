@@ -4,8 +4,12 @@ struct Sample: Codable, Identifiable {
     var t: Date
     var p: Int
     var c: Bool      // was charging
-    var w: Double    // W
+    var w: Double?   // W: above zero into the battery, below zero out of it; nil — not known
+    var a: Bool?     // on the adapter; nil — written before 1.2.6, which didn't record it
     var id: Date { t }
+
+    /// Older samples don't say where the power came from. On battery the Mac always draws from it; resting on the adapter it doesn't.
+    var onBattery: Bool { a.map { !$0 } ?? ((w ?? 0) < -0.5) }
 }
 
 enum HistoryRange: String, CaseIterable, Identifiable {
@@ -21,19 +25,28 @@ final class HistoryStore {
     private let url: URL
     private var lastSaved = Date.distantPast
 
-    init() {
-        let dir = AppData.dir
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        url = dir.appendingPathComponent("history.json")
+    init(url: URL = AppData.dir.appendingPathComponent("history.json")) {
+        self.url = url
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: url),
-           let s = try? JSONDecoder().decode([Sample].self, from: data) { samples = s }
+           let s = try? JSONDecoder().decode([Sample].self, from: data) { samples = Self.healed(s) }
     }
 
-    /// Write a point every 5 min or when the charging state changes.
+    /// Before 1.2.6 a charging sample stored what the charger was asked for (up to 58 W on an 8 W brick), not what reached the battery.
+    /// The real number is gone, so those samples keep none. The file is cleaned on the next save().
+    private static func healed(_ samples: [Sample]) -> [Sample] {
+        samples.map { s in
+            var s = s
+            if s.a == nil, s.c { s.w = nil }
+            return s
+        }
+    }
+
+    /// Write a point every 5 min or when the charging state or the power source changes.
     func record(_ b: BatterySnapshot) {
         let now = Date()
-        if let last = samples.last, now.timeIntervalSince(last.t) < 300, last.c == b.isCharging, abs(last.p - b.percent) < 2 { return }
-        samples.append(Sample(t: now, p: b.percent, c: b.isCharging, w: b.watts))
+        if let last = samples.last, now.timeIntervalSince(last.t) < 300, last.c == b.isCharging, last.a == b.onAC, abs(last.p - b.percent) < 2 { return }
+        samples.append(Sample(t: now, p: b.percent, c: b.isCharging, w: b.watts, a: b.onAC))
         let cutoff = now.addingTimeInterval(-HistoryRange.month.seconds)
         samples.removeAll { $0.t < cutoff }
         if now.timeIntervalSince(lastSaved) > 600 { save() }
@@ -74,11 +87,14 @@ final class HistoryStore {
         return out
     }
 
-    /// How many percent per hour the battery loses on average over the period.
+    /// How many percent per hour the battery loses on average while the Mac runs on it.
+    /// Hours resting on the adapter don't count: the charge doesn't move there, and they would water the figure down.
     func drainPerHour(_ r: HistoryRange) -> Double? {
-        let s = range(r)
+        // Every sample, not the thinned set the chart draws: over 30 days those are more than an hour apart, and no pair would count
+        let cutoff = Date().addingTimeInterval(-r.seconds)
+        let s = samples.filter { $0.t >= cutoff }
         var drop = 0.0, time = 0.0
-        for (a, b) in zip(s, s.dropFirst()) where !a.c && !b.c && b.p <= a.p {
+        for (a, b) in zip(s, s.dropFirst()) where !a.c && !b.c && a.onBattery && b.onBattery && b.p <= a.p {
             let dt = b.t.timeIntervalSince(a.t)
             guard dt < 3600 else { continue }   // skip sleep
             drop += Double(a.p - b.p); time += dt

@@ -35,8 +35,8 @@ The charge limit and its options. See [Charge limit](#charge-limit).
 
 ### Power
 
-- A power-flow diagram from the adapter to the battery and the Mac. The bands always add up to what the adapter delivers: the battery's charge and the input are read at the same moment (SMC `CHBI` and `PDTR`), and the Mac gets the rest, including charging losses. On battery, the band is the Mac's live draw (SMC `PSTR`).
-- Energy by app: live, 24 hours, 7 days and 30 days, with helper processes grouped under their app. Click an app to see its processes, its 30-day average and recent peak. Apps using more than usual are marked.
+- A power-flow diagram from the adapter to the battery and the Mac. The bands always add up to what the adapter delivers: the battery's own current and the input are read at the same moment (SMC `B0AC`, `B0AV` and `PDTR`), and the Mac gets the rest, including charging losses. When the charger gives less than the Mac uses, the battery's band runs to the Mac instead, even while macOS still says it's charging. On battery, the band is the Mac's live draw (SMC `PSTR`).
+- Energy by app: live, 24 hours, 7 days and 30 days, with helper processes grouped under their app. Click an app to see its processes, its 30-day average and recent peak. Apps using more than usual are marked, except Lynx Battery itself: its live reading only exists while the menu is open, when it works hardest.
 - Click the **macOS** row to see where the whole Mac's power goes right now, in watts: display, CPU, GPU, memory, Neural Engine, video and camera, the rest of the chip, and everything else. Wi-Fi, the SSD and audio have no power sensors, so they show activity instead of watts. Display watts are an estimate from brightness, marked `~`, and only on the MacBook Air M3 (Mac15,12), where they were measured. This breakdown is only measured while the row is open.
 - The **Minimal energy use** switch. See [Energy tracking](#energy-tracking).
 
@@ -68,7 +68,7 @@ A change applies within a second: the app saves the settings and pings the helpe
 The helper is a LaunchDaemon (`com.mansfera.lynxbattery.helper`). It:
 
 - Reads the battery and the limit settings the app writes to `/Library/Application Support/com.mansfera.lynxbattery/`, and writes its status back there.
-- Writes SMC keys to pause charging, cut the adapter for discharging, and set the MagSafe light. Which keys depends on the firmware: a firmware charge limit (`bfF0`, `bfD0`, `bfE0`) where the firmware accepts it, otherwise `CHTE` or `CH0B`+`CH0C` to pause charging and `CH0I` to cut the adapter. `CHIE` behaves differently across firmware, so its role is tested on first use. The MagSafe light is `ACLC`.
+- Writes SMC keys to pause charging, cut the adapter for discharging, and set the MagSafe light. Which keys depends on the firmware: a firmware charge limit (`bfF0`, `bfD0`, `bfE0`) where the firmware accepts it, otherwise `CHTE` or `CH0B`+`CH0C` to pause charging and `CH0I` to cut the adapter. `CHIE` behaves differently across firmware, so its role is tested on first use: on wall power, and judged only from a battery reading taken after the pause, since macOS refreshes that reading about once a minute. The MagSafe light is `ACLC`.
 - Turns Low Power Mode on or off for the right-click shortcut, so it doesn't ask for a password.
 - Restores normal charging when it stops, when the limit is off, and whenever the battery is at 10% or below.
 
@@ -85,7 +85,7 @@ Alerts appear as a pill at the top of the screen that you can drag or fling away
 - **Full-screen alert:** covers the screen at 1, 2, 3 (default) or 5% until you dismiss it or plug in.
 - **Charger connected** and **Charger disconnected.**
 - **Battery too hot:** at 42°.
-- **Charger can't keep up:** when the Mac draws more than the adapter delivers and the battery still drains. Always on.
+- **Charger can't keep up:** when the Mac draws more than the adapter delivers and the battery still drains, going by the average over about a minute. It also fires while macOS still reports charging, as it does on a small USB brick. Once per connection. The status line then shows how long the battery will last instead of a time to full. Always on.
 - **Devices:** a low alert for devices (default 15%), which you can override per device in the Devices tab, plus an optional alert when a device is fully charged.
 - **New version:** see [Updates](#updates).
 

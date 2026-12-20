@@ -10,7 +10,10 @@ struct AppEnergy: Identifiable {
     var processes: [(name: String, impact: Double)]
     var history: [Double]              // recent samples for the sparkline
     var average: Double                // average over the whole stored period
-    var hot: Bool { history.count >= 6 && impact > max(8, average * 2.2) }
+    /// Our own row is never "more than usual": its live sample only exists while the popover is open, which is when the app
+    /// works hardest, and the average it's held against comes from the background, where it idles.
+    var isSelf: Bool { bundlePath == Bundle.main.bundlePath }
+    var hot: Bool { !isSelf && history.count >= 6 && impact > max(8, average * 2.2) }
 
     var icon: NSImage {
         if let p = bundlePath { return NSWorkspace.shared.icon(forFile: p) }

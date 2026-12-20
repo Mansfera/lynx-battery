@@ -119,5 +119,61 @@ do {
     check("only scheduled samples make the averages", m.averages(.month)["Lynx"], 2)
 }
 
+do {
+    // The popover is open only while the app works hardest, so against its own background average it always looked busy
+    func row(_ path: String?) -> AppEnergy {
+        AppEnergy(name: "App", bundlePath: path, impact: 13, processes: [], history: [1, 1, 1, 1, 1, 13], average: 2)
+    }
+    check("another app this far above its average is flagged", row("/Applications/Other.app").hot, true)
+    check("the app doesn't flag itself", row(Bundle.main.bundlePath).hot, false)
+}
+
+// Battery history. Only in temp files: doesn't touch the real history.json.
+/// Samples in the same format as the real file. a: nil — written before 1.2.6, which didn't record the power source.
+func history(_ rows: [(hoursAgo: Double, p: Int, c: Bool, w: Double?, a: Bool?)]) -> (HistoryStore, URL) {
+    fileCount += 1
+    let url = dir.appendingPathComponent("history-\(fileCount).json")
+    let json: [[String: Any]] = rows.map {
+        var r: [String: Any] = ["t": Date().addingTimeInterval(-$0.hoursAgo * 3600).timeIntervalSinceReferenceDate, "p": $0.p, "c": $0.c]
+        if let w = $0.w { r["w"] = w }
+        if let a = $0.a { r["a"] = a }
+        return r
+    }
+    try! JSONSerialization.data(withJSONObject: json).write(to: url)
+    return (HistoryStore(url: url), url)
+}
+do {
+    // Two hours on battery from 80 to 60, then ten hours resting on the adapter at the limit
+    var rows: [(hoursAgo: Double, p: Int, c: Bool, w: Double?, a: Bool?)] = []
+    for i in 0...8 { rows.append((hoursAgo: 20 - Double(i) * 0.25, p: 80 - i * 5 / 2, c: false, w: -9, a: nil)) }
+    rows.append((hoursAgo: 17.9, p: 62, c: true, w: 51, a: nil))
+    rows.append((hoursAgo: 17, p: 80, c: true, w: 51, a: nil))
+    for i in 0...40 { rows.append((hoursAgo: 16.9 - Double(i) * 0.25, p: 80, c: false, w: 0, a: nil)) }
+    let (old, url) = history(rows)
+    check("older samples: hours resting on the adapter don't water the drain down", rounded(old.drainPerHour(.day)), 10)
+    check("older samples: what the charger was asked for isn't kept as a reading", old.samples.filter(\.c).map(\.w), [nil, nil])
+    check("older samples: a drain reading stays", old.samples.first?.w, -9)
+    old.save()
+    check("and the file is cleaned on save", HistoryStore(url: url).samples.filter(\.c).compactMap(\.w), [])
+
+    // The same day written by 1.2.6: the power source is recorded, so the wattage isn't needed to tell
+    let (new, _) = history(rows.map { (hoursAgo: $0.hoursAgo, p: $0.p, c: $0.c, w: $0.c ? 20 : ($0.w == 0 ? -0.9 : $0.w), a: $0.w != -9) })
+    check("new samples: the recorded power source decides", rounded(new.drainPerHour(.day)), 10)
+    check("new samples: a charging reading is real and stays", new.samples.filter(\.c).map(\.w), [20, 20])
+}
+do {
+    func snap(ac: Bool, charging: Bool = false) -> BatterySnapshot {
+        BatterySnapshot(percent: 60, isCharging: charging, onAC: ac, fullyCharged: false, minutes: nil, watts: ac ? 0 : -8,
+                        adapterWatts: nil, cycles: 0, designCycles: 1000, designCapacity: 1000, fullCapacity: 1000,
+                        temperature: nil, systemWatts: 8, inputWatts: 0, lowPower: false)
+    }
+    let (h, _) = history([])
+    h.record(snap(ac: false))
+    h.record(snap(ac: false))
+    check("the same state within 5 min is one point", h.samples.count, 1)
+    h.record(snap(ac: true))
+    check("plugging in writes a point even if charging doesn't start", h.samples.map(\.a), [false, true])
+}
+
 print(failures == 0 ? "All passed" : "\(failures) failed")
 exit(failures == 0 ? 0 : 1)

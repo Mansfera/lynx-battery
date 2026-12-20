@@ -178,6 +178,30 @@ struct FirmwareHold {
     mutating func reset() { upper = nil }
 }
 
+/// The CHIE self-test: pause charging with the key on wall power, wait, and see what the Mac did.
+enum CHIETest {
+    enum Verdict: Equatable { case wait, restart, adapter, inhibit, none }
+    /// Charging stops within seconds of the pause; the adapter takes a little longer to drop.
+    static let settle: TimeInterval = 20
+    /// macOS refreshes AppleSmartBattery about once a minute. Past this, a reading from after the pause must exist even if it carries no time.
+    static let refresh: TimeInterval = 90
+
+    /// started — when charging was paused with the Mac on wall power. readingAt — when macOS last refreshed the battery reading.
+    /// cableGone — the charger was pulled, as the ports see it; charging and watts come from that reading.
+    static func verdict(started: Date, now: Date, readingAt: Date?, onAC: Bool, cableGone: Bool, charging: Bool, watts: Double) -> Verdict {
+        let waited = now.timeIntervalSince(started)
+        guard waited > settle else { return .wait }
+        // The adapter state arrives with its own notification, so it's never a minute old. A pulled cable says nothing about the key
+        if !onAC { return cableGone ? .restart : .adapter }
+        // A reading from before the pause only shows what the Mac did before it: "still charging" would be read as "the key does nothing",
+        // and a drain from before plugging in as "the key cuts the adapter"
+        let fresh = readingAt.map { $0.timeIntervalSince(started) >= settle } ?? false
+        guard fresh || waited > refresh else { return .wait }
+        if charging { return .none }
+        return watts < -0.3 ? .adapter : .inhibit
+    }
+}
+
 /// A raised limit charges right away, without waiting for the charge to drop to the old lower bound (sailing).
 struct LimitRaise {
     private var limit: Int?

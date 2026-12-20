@@ -98,6 +98,23 @@ final class SMC {
         return Int(b[0]) | Int(b[1]) << 8 | Int(b[2]) << 16 | Int(b[3]) << 24
     }
 
+    /// The battery's own current right now, mA: above zero goes into the battery, below zero comes out of it (B0AC, little-endian si16).
+    /// Unlike CHBI this is what really flows: on a weak charger CHBI stays at the 4.5 A the charger is asked for while the battery drains.
+    func batteryCurrent() -> Double? {
+        le16("B0AC", "si16").map { Double(Int16(bitPattern: $0)) }.flatMap { abs($0) <= 20_000 ? $0 : nil }
+    }
+
+    /// Battery voltage right now, mV (B0AV, little-endian ui16).
+    func batteryVoltage() -> Double? {
+        le16("B0AV", "ui16").map(Double.init).flatMap { (5_000...20_000).contains($0) ? $0 : nil }
+    }
+
+    /// A two-byte key of exactly this type; nil — this Mac doesn't have it or stores it differently.
+    private func le16(_ key: String, _ type: String) -> UInt16? {
+        guard let i = info(key), i.size == 2, i.type == fourCC(type), let b = readBytes(key), b.count == 2 else { return nil }
+        return UInt16(b[0]) | UInt16(b[1]) << 8
+    }
+
     /// Battery temperature, °C — average of the sensors that respond.
     func batteryTemperature() -> Double? {
         let vals = ["TB0T", "TB1T", "TB2T"].compactMap { read($0) }.filter { $0 > 0 && $0 < 90 }

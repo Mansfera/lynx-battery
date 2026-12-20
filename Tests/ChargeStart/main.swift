@@ -47,6 +47,39 @@ check("no live current wins over a stale charge: current", stopped.mA, 0)
 let draining = BatteryReader.liveCharge(current: 0, amperage: -600)
 check("a real drain stays a drain: charging", draining.charging, false)
 check("a real drain stays a drain: current", draining.mA, -600)
+// What an 8 W brick did on a real Mac: asked for 4.52 A the whole time while 1.5 A flowed out of the battery
+let weak = BatteryReader.liveCharge(current: 4520, amperage: 0, battery: -1505)
+check("the battery's own current beats the asked one: still charging", weak.charging, true)
+check("the battery's own current beats the asked one: current", weak.mA, -1505)
+let tapering = BatteryReader.liveCharge(current: 4520, amperage: 4400, battery: 310)
+check("near full the battery takes less than it's offered", tapering.mA, 310)
+let held = BatteryReader.liveCharge(current: 0, amperage: 1747, battery: 12)
+check("holding: sensor noise isn't a charge", held.mA, 0)
+let heldDrain = BatteryReader.liveCharge(current: 0, amperage: 0, battery: -900)
+check("holding under a heavy load: the drain shows at once, not a minute later", heldDrain.mA, -900)
+
+// CHIE self-test. macOS refreshes the battery reading about once a minute, so one from before the pause proves nothing
+do {
+    let t0 = Date()
+    func verdict(after s: TimeInterval, reading: TimeInterval?, onAC: Bool = true, cableGone: Bool = false,
+                 charging: Bool, watts: Double) -> CHIETest.Verdict {
+        CHIETest.verdict(started: t0, now: t0.addingTimeInterval(s), readingAt: reading.map { t0.addingTimeInterval($0) },
+                         onAC: onAC, cableGone: cableGone, charging: charging, watts: watts)
+    }
+    check("CHIE: too early to judge", verdict(after: 10, reading: 8, charging: false, watts: 0), .wait)
+    check("CHIE: a reading from before the pause still says charging — wait", verdict(after: 25, reading: -30, charging: true, watts: 20), .wait)
+    check("CHIE: a drain from before plugging in isn't the key cutting the adapter", verdict(after: 25, reading: -30, charging: false, watts: -9), .wait)
+    check("CHIE: a reading from the first seconds isn't settled either", verdict(after: 25, reading: 5, charging: false, watts: 0), .wait)
+    check("CHIE: a fresh reading, charging held", verdict(after: 50, reading: 30, charging: false, watts: 0), .inhibit)
+    check("CHIE: a fresh reading, still charging", verdict(after: 50, reading: 30, charging: true, watts: 20), CHIETest.Verdict.none)
+    check("CHIE: a fresh reading, adapter there but the battery runs the Mac", verdict(after: 50, reading: 30, charging: false, watts: -9), .adapter)
+    check("CHIE: a weak charger that still charges isn't an adapter cut", verdict(after: 50, reading: 30, charging: true, watts: -9), CHIETest.Verdict.none)
+    check("CHIE: the adapter dropped with the cable in", verdict(after: 25, reading: -30, onAC: false, charging: false, watts: -9), .adapter)
+    check("CHIE: the cable was pulled — that says nothing", verdict(after: 25, reading: -30, onAC: false, cableGone: true, charging: false, watts: -9), .restart)
+    check("CHIE: no reading time on this Mac — wait out a refresh", verdict(after: 60, reading: nil, charging: true, watts: 20), .wait)
+    check("CHIE: and then judge", verdict(after: 91, reading: nil, charging: true, watts: 20), CHIETest.Verdict.none)
+    check("CHIE: a reading that never refreshes doesn't hang the test", verdict(after: 91, reading: -30, charging: false, watts: 0), .inhibit)
+}
 
 let charger = PowerPort(connected: true, transports: ["CC"])
 // What a real Smart M80C showed at 65 W

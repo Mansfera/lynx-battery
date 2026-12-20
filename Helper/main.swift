@@ -104,10 +104,7 @@ func setCharging(_ on: Bool) {
     if firmwareLimit { return }   // the firmware itself stops charging
     if hasCHTE { smc.write("CHTE", on ? [0, 0, 0, 0] : [1, 0, 0, 0]) }
     else if hasCH0B { smc.write("CH0B", [on ? 0 : 2]); smc.write("CH0C", [on ? 0 : 2]) }
-    else if chieRole == .inhibit || chieRole == .unknown {
-        writeCHIE(on)
-        if !on && chieRole == .unknown && chieTestStart == nil { chieTestStart = Date() }
-    }
+    else if chieRole == .inhibit || chieRole == .unknown { writeCHIE(on) }   // the self-test's clock is kept by trackCHIETest
 }
 
 /// Turn the adapter off (the Mac runs on battery).
@@ -190,14 +187,28 @@ func applyLowPower(_ cfg: ChargeConfig) {
     log("low power \(cfg.lowPower)")
 }
 
-/// 20 s after the first CHIE pause, check what happened and record the key's role.
+/// The self-test runs from the moment charging is paused with CHIE on wall power: on battery there is nothing to compare with,
+/// and "no adapter" would pass for the key cutting it. If charging is wanted again first, the test ends unanswered and the next pause starts over.
+func trackCHIETest(_ b: BatterySnapshot) {
+    guard chieRole == .unknown else { return }
+    if chargingOn { chieTestStart = nil }
+    else if chieTestStart == nil, b.onAC { chieTestStart = Date() }
+}
+
+/// After the first CHIE pause, check what happened and record the key's role.
 func classifyCHIE(_ b: BatterySnapshot) {
-    guard chieRole == .unknown, let t = chieTestStart, Date().timeIntervalSince(t) > 20 else { return }
+    guard chieRole == .unknown, !chargingOn, let t = chieTestStart, Date().timeIntervalSince(t) > CHIETest.settle else { return }
     // If macOS reset the key in the meantime, the measurement means nothing — try again
     if smc.readBytes("CHIE") != [0x08] { writeCHIE(false); chieTestStart = Date(); log("CHIE was reset during the test, retrying"); return }
-    if !b.onAC || b.watts < -0.3 { chieRole = .adapter }          // the Mac switched to battery
-    else if !b.isCharging { chieRole = .inhibit }                 // adapter present, but charging is held
-    else { chieRole = .none; writeCHIE(true); chargingOn = true }  // nothing changed — roll back
+    let cableGone = !b.onAC && AdapterCut.chargerGone(BatteryReader.powerPorts())
+    switch CHIETest.verdict(started: t, now: Date(), readingAt: BatteryReader.readingTime(), onAC: b.onAC, cableGone: cableGone,
+                            charging: b.isCharging, watts: b.watts) {
+    case .wait: return                                              // the battery reading is still from before the pause
+    case .restart: chieTestStart = nil; log("charger unplugged during the CHIE test, starting over"); return
+    case .adapter: chieRole = .adapter                              // the Mac switched to battery
+    case .inhibit: chieRole = .inhibit                              // adapter present, but charging is held
+    case .none: chieRole = .none; writeCHIE(true); chargingOn = true  // nothing changed — roll back
+    }
     log("CHIE role: \(chieRole.rawValue)")
     if chieRole == .adapter {
         // We set "pause charging", but the key actually turns the adapter off — from now on treat it as the adapter lever
@@ -371,6 +382,7 @@ func tick() {
 
     if wantCharge != chargingOn { setCharging(wantCharge); chargingOn = wantCharge; log("charging \(wantCharge)") }
     if wantAdapter != adapterOn { setAdapter(wantAdapter); adapterOn = wantAdapter; log("adapter \(wantAdapter)") }
+    trackCHIETest(b)
     enforce()
 
     // MagSafe LED: green — holding the limit, orange — charging up to the limit
